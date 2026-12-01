@@ -94,6 +94,20 @@ def test_dta_layout_and_export_layout():
     assert out.drum_mix == 4 and len(out.pans) == 8
 
 
+def test_shared_channels_from_source_become_backing():
+    """Pacote antigo com um mix só e todos os instrumentos apontando para os mesmos
+    canais: reexportado, esses canais viram acompanhamento (senão errar uma nota
+    silencia a música toda no jogo). Instrumentos com canal próprio continuam."""
+    from src.creator.mogg_import import audio_layout_from_source
+    shared = {"channels": 2, "tracks": {i: [0, 1] for i in ("drum", "bass", "guitar", "vocals", "keys")},
+              "pans": [-1.0, 1.0], "vols": [-1.5, -1.5]}
+    out = audio_layout_from_source(shared, {i: True for i in ("drum", "bass", "guitar", "vocals", "keys")})
+    assert out.tracks == {} and out.backing == [0, 1]
+    mixed = {"channels": 4, "tracks": {"guitar": [0, 1], "bass": [2, 3], "drum": [2, 3]}}
+    out = audio_layout_from_source(mixed, {"guitar": True, "bass": True, "drum": True})
+    assert out.tracks == {"guitar": [0, 1]} and out.backing == [2, 3]
+
+
 def _ref_pkg(name):
     p = os.path.join(ROOT, "music", name + ".pkg")
     return p if os.path.isfile(p) else None

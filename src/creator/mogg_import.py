@@ -204,9 +204,16 @@ def audio_layout_from_source(source: Dict, charted: Dict[str, bool]) -> AudioLay
     """AudioLayout (songs.dta da exportação) com os canais originais do .mogg importado."""
     channels = int(source["channels"])
     pans, vols = _pan_vol(channels, source)
+    src_tracks = source.get("tracks", {})
+    # Canal declarado por 2+ instrumentos é um mix compartilhado, não o stem de um
+    # instrumento: vira acompanhamento, senão errar uma nota silencia todos eles.
+    owners: Dict[int, int] = {}
+    for inst in INSTRUMENT_ORDER:
+        for c in set(src_tracks.get(inst, [])):
+            owners[c] = owners.get(c, 0) + 1
     tracks = {}
     for inst in INSTRUMENT_ORDER:
-        chans = [c for c in source.get("tracks", {}).get(inst, []) if 0 <= c < channels]
+        chans = [c for c in src_tracks.get(inst, []) if 0 <= c < channels and owners[c] == 1]
         if chans and charted.get(inst):
             tracks[inst] = chans
     used = {c for chans in tracks.values() for c in chans}

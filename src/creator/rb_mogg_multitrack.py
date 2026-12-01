@@ -84,11 +84,12 @@ class AudioLayout:
 
 
 def single_mix_layout(charted: Optional[Dict[str, bool]] = None) -> AudioLayout:
-    """Mix estéreo único: os instrumentos com notas apontam para os 2 canais (como antes)."""
-    charted = charted if charted is not None else {i: True for i in INSTRUMENT_ORDER}
-    order = ("guitar", "bass", "drum", "keys", "vocals")
-    tracks = {i: [0, 1] for i in order if charted.get(i)}
-    return AudioLayout(channels=2, tracks=tracks, backing=[] if tracks else [0, 1],
+    """Mix estéreo único: os 2 canais são acompanhamento (backing) e nenhum instrumento
+    aponta para eles. Se um instrumento apontasse, o jogo silenciaria a música inteira
+    sempre que o jogador errasse uma nota (mute_volume nos canais do instrumento).
+
+    `charted` é aceito por compatibilidade, mas não muda o layout."""
+    return AudioLayout(channels=2, tracks={}, backing=[0, 1],
                        pans=[-1.0, 1.0], vols=[-1.5, -1.5])
 
 

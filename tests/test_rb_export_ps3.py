@@ -154,9 +154,9 @@ def test_dta_fields_like_magma(tmp_path):
     assert 1000000000 <= sid <= 2147483647
     rank = _field(e, "rank")
     assert _field(rank, "keys")[1] == 0 and _field(rank, "guitar")[1] in (139, 176, 221, 267, 333, 409)
-    # Instrumentos sem notas não aparecem em tracks
-    names = [t[0] for t in _field(song, "tracks")[1]]
-    assert "keys" not in names and "guitar" in names
+    # Mix único: tudo é acompanhamento, nenhum instrumento em tracks (ver
+    # test_multitrack_mogg_matches_dta para instrumentos com stem próprio)
+    assert _field(song, "tracks")[1] == []
     art = glob.glob(os.path.join(os.path.dirname(dta), "*", "gen", "*_keep.png_ps3"))
     assert len(art) == 1 and os.path.getsize(art[0]) == 87444
 
@@ -312,6 +312,9 @@ def test_single_mix_is_two_channels_44100(tmp_path):
     dta = _songs_dta(root)
     song = _field(_entry(dta), "song")
     assert len(_field(song, "pans")[1]) == 2 and _field(song, "tracks_count") is None
+    # Um mix só é acompanhamento: nenhum instrumento aponta para ele, senão errar uma
+    # nota silencia a música inteira no jogo (mute_volume -96 nos canais do instrumento).
+    assert _field(song, "tracks")[1] == []
     mogg = glob.glob(os.path.join(os.path.dirname(dta), "*", "*.mogg"))[0]
     data, sr = _mogg_audio(mogg, tmp_path)
     assert sr == 44100 and data.shape[1] == 2
@@ -328,6 +331,9 @@ def test_rb2_mixes_stems_to_stereo(tmp_path):
     mogg = glob.glob(os.path.join(root, "USRDIR", "*", "songs", "*", "*.mogg"))[0]
     data, sr = _mogg_audio(mogg, tmp_path)
     assert data.shape[1] == 2 and sr == 44100
+    # Mix estéreo único = acompanhamento: errar uma nota não pode calar a música toda
+    song = _field(parse_dta(open(_songs_dta(root), encoding="latin-1").read())[0], "song")
+    assert _field(song, "tracks")[1] == []
     assert _peaks(data[len(data) // 4: 3 * len(data) // 4, 0], sr, [300, 500]) == {300, 500}
 
 

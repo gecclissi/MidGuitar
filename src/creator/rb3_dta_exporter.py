@@ -349,13 +349,7 @@ def _generate_rb2_dta(song: ChartSong, shortname: str, song_id: Optional[int],
    (context 2000)
    (song
       (name "songs/{shortname}/{shortname}")
-      (tracks
-         ((guitar (0 1))
-          (bass (0 1))
-          (drum (0 1))
-          (vocals (0 1))
-         )
-      )
+      (tracks ())
       (vocal_parts {1 if has_vocals else 0})
       (pans (-1.0 1.0))
       (vols (-1.5 -1.5))
