@@ -145,3 +145,17 @@ def test_preprocessor_directives_are_not_songs(tmp_path):
 def test_none_mogg_channels_skips_check(tmp_path):
     p = _write(tmp_path, _good_dta(vols="(-1.5)"))
     assert _codes(validate_dta(p, RB3, None, {"ta": None})) == ["DTA_CHANNEL_MISMATCH"]
+
+
+def test_playable_instrument_without_audio_channel_is_error(tmp_path):
+    """Sem canal em `tracks`, o Rock Band 3 trava ao abrir a música nesse instrumento."""
+    p = _write(tmp_path, _good_dta(tracks="()"))
+    issues = [i for i in validate_dta(p, RB3) if i.code == "DTA_NO_AUDIO_CHANNEL"]
+    assert len(issues) == 1 and issues[0].level == "error" and "guitar" in issues[0].message
+    p = _write(tmp_path, _good_dta(rank="(guitar 100) (real_bass 200)"))
+    issues = [i for i in validate_dta(p, RB3) if i.code == "DTA_NO_AUDIO_CHANNEL"]
+    assert len(issues) == 1 and "bass" in issues[0].message
+    # Canal solto (sem lista) e tracks sem a lista externa também valem
+    for tracks in ("((guitar 0))", "(guitar (0 1))"):
+        p = _write(tmp_path, _good_dta(tracks=tracks))
+        assert "DTA_NO_AUDIO_CHANNEL" not in _codes(validate_dta(p, RB3))

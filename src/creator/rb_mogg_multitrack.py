@@ -10,7 +10,10 @@ Regras:
 - stems do mesmo instrumento são somados (drums_1..4 -> um par estéreo, mix drums0);
 - stem de instrumento sem notas no chart, "song", "rhythm" e nomes desconhecidos vão
   para o acompanhamento (backing), que nunca é silenciado no jogo; "crowd" é ignorado;
-- sem stems (ou um só): mix estéreo de 2 canais, como antes.
+- sem stems (ou um só): mix estéreo de 2 canais, como acompanhamento;
+- instrumento com notas mas sem canal próprio aponta para um par de canais mudo no fim
+  do .mogg: sem nenhum canal em `tracks`, o Rock Band 3 trava ao abrir a música nesse
+  instrumento; apontando para o mix, errar uma nota calaria a música inteira.
 """
 import os
 import shutil
@@ -71,6 +74,7 @@ class AudioLayout:
     vols: List[float] = field(default_factory=list)
     drum_mix: int = 0
     multitrack: bool = False
+    silent: List[int] = field(default_factory=list)   # par mudo dos instrumentos sem stem
 
     @property
     def cores(self) -> List[int]:
@@ -78,19 +82,49 @@ class AudioLayout:
 
     @property
     def tracks_count(self) -> List[int]:
-        if not self.multitrack:
+        # Com o par mudo (dividido entre instrumentos), a contagem por instrumento não vale
+        if not self.multitrack or self.silent:
             return []
         return [len(self.tracks.get(i, [])) for i in INSTRUMENT_ORDER] + [len(self.backing)]
 
 
 def single_mix_layout(charted: Optional[Dict[str, bool]] = None) -> AudioLayout:
-    """Mix estéreo único: os 2 canais são acompanhamento (backing) e nenhum instrumento
-    aponta para eles. Se um instrumento apontasse, o jogo silenciaria a música inteira
-    sempre que o jogador errasse uma nota (mute_volume nos canais do instrumento).
+    """Mix estéreo único: os 2 canais são acompanhamento (backing) e os instrumentos com
+    notas apontam para um par mudo (ver add_silent_pair)."""
+    charted = charted if charted is not None else {i: True for i in INSTRUMENT_ORDER}
+    layout = AudioLayout(channels=2, tracks={}, backing=[0, 1],
+                         pans=[-1.0, 1.0], vols=[-1.5, -1.5])
+    add_silent_pair(layout, charted)
+    return layout
 
-    `charted` é aceito por compatibilidade, mas não muda o layout."""
-    return AudioLayout(channels=2, tracks={}, backing=[0, 1],
-                       pans=[-1.0, 1.0], vols=[-1.5, -1.5])
+
+def add_silent_pair(layout: AudioLayout, charted: Dict[str, bool]) -> bool:
+    """Aponta os instrumentos com notas e sem canal para 2 canais mudos no fim do .mogg.
+
+    Devolve True se o par foi acrescentado (o áudio precisa ganhar os 2 canais)."""
+    missing = [i for i in INSTRUMENT_ORDER if charted.get(i) and not layout.tracks.get(i)]
+    if not missing:
+        return False
+    layout.silent = [layout.channels, layout.channels + 1]
+    for inst in missing:
+        layout.tracks[inst] = list(layout.silent)
+    layout.channels += 2
+    layout.pans = list(layout.pans) + [-1.0, 1.0]
+    layout.vols = list(layout.vols) + [0.0, 0.0]
+    return True
+
+
+def _write_with_silent_pair(src_ogg: str, dest_ogg: str, block: int = 65536):
+    """Regrava `src_ogg` com 2 canais mudos a mais no fim (em blocos, para músicas longas)."""
+    import soundfile as sf
+    with sf.SoundFile(src_ogg) as fin, sf.SoundFile(
+            dest_ogg, "w", samplerate=fin.samplerate, channels=fin.channels + 2,
+            format="OGG", subtype="VORBIS") as fout:
+        while True:
+            data = fin.read(block, dtype="float32", always_2d=True)
+            if not len(data):
+                break
+            fout.write(np.pad(np.clip(data, -1.0, 1.0), ((0, 0), (0, 2))))
 
 
 def plan_groups(stems: List[str], charted: Dict[str, bool]) -> Dict[str, List[str]]:
@@ -131,7 +165,7 @@ def _existing(paths) -> List[str]:
     return out
 
 
-def _mixdown(paths: List[str], dest_ogg: str) -> bool:
+def _mixdown(paths: List[str], dest_ogg: str, silent: bool = False) -> bool:
     from src.creator.mogg_generator import write_vorbis
     total = None
     for p in paths:
@@ -144,14 +178,18 @@ def _mixdown(paths: List[str], dest_ogg: str) -> bool:
             total[:len(data)] += data
     if total is None:
         return False
+    if silent:
+        total = np.pad(total, ((0, 0), (0, 2)))
     write_vorbis(dest_ogg, total, RB_SAMPLE_RATE)
     return True
 
 
-def _write_multitrack_ogg(groups: Dict[str, List[str]], dest_ogg: str, work_dir: str) -> int:
-    """Grava o Ogg Vorbis multicanal (2 canais por grupo). Devolve o número de canais."""
+def _write_multitrack_ogg(groups: Dict[str, List[str]], dest_ogg: str, work_dir: str,
+                          silent: bool = False) -> int:
+    """Grava o Ogg Vorbis multicanal (2 canais por grupo, mais o par mudo se silent=True).
+    Devolve o número de canais."""
     from src.creator.mogg_generator import write_vorbis
-    channels = 2 * len(groups)
+    channels = 2 * len(groups) + (2 if silent else 0)
     decoded = []
     for gi, (_kind, paths) in enumerate(groups.items()):
         for p in paths:
@@ -209,8 +247,22 @@ def build_rb_mogg(song, dest_mogg: str, audio_source_path: str = None, multitrac
     if source is not None:
         # .mogg importado: os canais originais vão sem regravar, com o layout do songs.dta
         from src.creator.mogg_import import audio_layout_from_source
-        if create_unencrypted_mogg(source["ogg"], dest_mogg):
-            return audio_layout_from_source(source, charted)
+        # (só regrava para acrescentar o par mudo de instrumento sem canal)
+        layout = audio_layout_from_source(source, charted)
+        if not add_silent_pair(layout, charted):
+            if create_unencrypted_mogg(source["ogg"], dest_mogg):
+                return layout
+        else:
+            fd, padded = tempfile.mkstemp(suffix=".ogg", prefix="midguitar_mogg_")
+            os.close(fd)
+            try:
+                _write_with_silent_pair(source["ogg"], padded)
+                if create_unencrypted_mogg(padded, dest_mogg):
+                    return layout
+            except Exception as e:
+                print("[RBMogg] Erro ao acrescentar canais mudos: %s" % e)
+            finally:
+                os.remove(padded)
     stems = _existing(getattr(song, "audio_stems", None))
     mix = audio_source_path or getattr(song, "audio_path", None)
     mix = mix if mix and os.path.isfile(mix) else None
@@ -225,17 +277,21 @@ def build_rb_mogg(song, dest_mogg: str, audio_source_path: str = None, multitrac
             groups = plan_groups(sources, charted)
             if not groups:
                 return None
-            _write_multitrack_ogg(groups, ogg, work)
             layout = layout_for_groups(groups)
+            silent = add_silent_pair(layout, charted)
+            _write_multitrack_ogg(groups, ogg, work, silent=silent)
         else:
             layout = single_mix_layout(charted)
             if mix is not None and not mix_in_stems:
+                source_audio = mix
                 if is_mogg_file(mix):
-                    return layout if create_unencrypted_mogg(mix, dest_mogg) else None
-                if not convert_audio_to_ogg(mix, ogg, target_rate=RB_SAMPLE_RATE):
+                    source_audio = os.path.join(work, "mix.ogg")
+                    if not convert_audio_to_ogg(mix, source_audio):
+                        return None
+                if not _mixdown([source_audio], ogg, silent=bool(layout.silent)):
                     return None
             elif stems:
-                if not _mixdown(stems, ogg):
+                if not _mixdown(stems, ogg, silent=bool(layout.silent)):
                     return None
             else:
                 return None

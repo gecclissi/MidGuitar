@@ -154,9 +154,9 @@ def test_dta_fields_like_magma(tmp_path):
     assert 1000000000 <= sid <= 2147483647
     rank = _field(e, "rank")
     assert _field(rank, "keys")[1] == 0 and _field(rank, "guitar")[1] in (139, 176, 221, 267, 333, 409)
-    # Mix único: tudo é acompanhamento, nenhum instrumento em tracks (ver
-    # test_multitrack_mogg_matches_dta para instrumentos com stem próprio)
-    assert _field(song, "tracks")[1] == []
+    # Instrumentos sem notas não aparecem em tracks
+    names = [t[0] for t in _field(song, "tracks")[1]]
+    assert "keys" not in names and "guitar" in names
     art = glob.glob(os.path.join(os.path.dirname(dta), "*", "gen", "*_keep.png_ps3"))
     assert len(art) == 1 and os.path.getsize(art[0]) == 87444
 
@@ -304,23 +304,71 @@ def test_multitrack_mogg_matches_dta(tmp_path):
     assert not glob.glob(os.path.join(os.path.dirname(dta), "*", "*.wav"))
 
 
-def test_single_mix_is_two_channels_44100(tmp_path):
+def _tracks(song):
+    return {t[0]: t[1] for t in _field(song, "tracks")[1]}
+
+
+def test_single_mix_gives_charted_instruments_a_silent_pair(tmp_path):
+    """O Rock Band 3 trava ao abrir a música se o instrumento escolhido não tem canal em
+    `tracks`; e, se apontasse para o mix, errar uma nota calaria a música inteira.
+    Por isso os instrumentos apontam para um par mudo e o mix fica de acompanhamento
+    (as duas coisas conferidas no jogo, no RPCS3)."""
     from src.creator.ps3_pkg_exporter import export_ps3_pkg_structure
     s = _song()
     s.audio_path = _tone(str(tmp_path / "mix.wav"), 440)
     root = export_ps3_pkg_structure(s, str(tmp_path / "out"))
     dta = _songs_dta(root)
     song = _field(_entry(dta), "song")
-    assert len(_field(song, "pans")[1]) == 2 and _field(song, "tracks_count") is None
-    # Um mix só é acompanhamento: nenhum instrumento aponta para ele, senão errar uma
-    # nota silencia a música inteira no jogo (mute_volume -96 nos canais do instrumento).
-    assert _field(song, "tracks")[1] == []
+    assert len(_field(song, "pans")[1]) == 4 and _field(song, "tracks_count") is None
+    assert _tracks(song) == {i: [2, 3] for i in ("drum", "bass", "guitar", "vocals")}
     mogg = glob.glob(os.path.join(os.path.dirname(dta), "*", "*.mogg"))[0]
     data, sr = _mogg_audio(mogg, tmp_path)
-    assert sr == 44100 and data.shape[1] == 2
+    assert sr == 44100 and data.shape[1] == 4
+    assert np.abs(data[:, :2]).max() > 0.05 and np.abs(data[:, 2:]).max() < 1e-4
     codes = {i.code for i in validate_export(root, "rb3_ps3")}
-    assert not codes & {"DTA_MOGG_CHANNELS", "DTA_CHANNEL_MISMATCH", "PS3_MISSING_ART"}
+    assert not codes & {"DTA_MOGG_CHANNELS", "DTA_CHANNEL_MISMATCH", "PS3_MISSING_ART",
+                        "DTA_NO_AUDIO_CHANNEL"}
 
+
+def test_multitrack_instrument_without_stem_gets_silent_pair(tmp_path):
+    """Notas criadas para um instrumento que não tem stem (ex.: guitarra numa música sem
+    guitarra): sem canal próprio, o jogo trava quando ele é escolhido."""
+    from src.creator.rb3_dta_exporter import export_rb3_song_package
+    s = _song()
+    s.audio_stems = [_tone(str(tmp_path / "bass.wav"), 500), _tone(str(tmp_path / "song.wav"), 1500)]
+    s.audio_path = s.audio_stems[1]
+    root = export_rb3_song_package(s, str(tmp_path / "out"))
+    dta = _songs_dta(root)
+    song = _field(_entry(dta), "song")
+    assert _field(song, "tracks_count") is None
+    assert _tracks(song) == {"bass": [0, 1], "drum": [4, 5], "guitar": [4, 5], "vocals": [4, 5]}
+    mogg = glob.glob(os.path.join(os.path.dirname(dta), "*", "*.mogg"))[0]
+    data, _sr = _mogg_audio(mogg, tmp_path)
+    assert data.shape[1] == 6 and np.abs(data[:, 4:]).max() < 1e-4
+    assert np.abs(data[:, 2:4]).max() > 0.05
+
+
+def test_imported_mogg_gets_silent_pair_only_when_needed(tmp_path):
+    from src.creator.mogg_generator import write_vorbis
+    from src.creator.rb_mogg_multitrack import build_rb_mogg
+    s = _song()
+    n = 44100
+    tone = 0.3 * np.sin(2 * np.pi * 500 * np.arange(n) / n).astype("float32")
+    ogg = str(tmp_path / "src.ogg")
+    write_vorbis(ogg, np.stack([tone] * 4, axis=1), n)
+    mix = _tone(str(tmp_path / "mix.wav"), 440)
+    s.audio_path, s.audio_stems = mix, []
+    s.source_mogg = {"ogg": ogg, "mix": mix, "stems": [], "channels": 4,
+                     "tracks": {"bass": [0, 1]}, "pans": [-1.0, 1.0] * 2, "vols": [-3.0] * 4}
+    dest = str(tmp_path / "a.mogg")
+    lay = build_rb_mogg(s, dest, charted={"bass": True, "guitar": True})
+    assert lay.tracks == {"bass": [0, 1], "guitar": [4, 5]} and lay.backing == [2, 3]
+    assert lay.channels == 6 and len(lay.pans) == len(lay.vols) == 6
+    data, _sr = _mogg_audio(dest, tmp_path)
+    assert data.shape[1] == 6 and np.abs(data[:, 4:]).max() < 1e-4 and np.abs(data[:, 0]).max() > 0.2
+    # Todos com canal próprio: os canais originais vão sem regravar
+    lay = build_rb_mogg(s, dest, charted={"bass": True})
+    assert lay.channels == 4 and open(ogg, "rb").read() in open(dest, "rb").read()
 
 def test_rb2_mixes_stems_to_stereo(tmp_path):
     from src.creator.rb2_exporter import export_rb2_song_package
@@ -330,10 +378,11 @@ def test_rb2_mixes_stems_to_stereo(tmp_path):
     root = export_rb2_song_package(s, str(tmp_path / "out"))
     mogg = glob.glob(os.path.join(root, "USRDIR", "*", "songs", "*", "*.mogg"))[0]
     data, sr = _mogg_audio(mogg, tmp_path)
-    assert data.shape[1] == 2 and sr == 44100
-    # Mix estéreo único = acompanhamento: errar uma nota não pode calar a música toda
+    assert data.shape[1] == 4 and sr == 44100
+    # Mesmo esquema do RB3: mix de acompanhamento e um par mudo para os instrumentos
     song = _field(parse_dta(open(_songs_dta(root), encoding="latin-1").read())[0], "song")
-    assert _field(song, "tracks")[1] == []
+    assert _tracks(song) == {i: [2, 3] for i in ("guitar", "bass", "drum", "vocals")}
+    assert len(_field(song, "pans")[1]) == len(_field(song, "cores")[1]) == 4
     assert _peaks(data[len(data) // 4: 3 * len(data) // 4, 0], sr, [300, 500]) == {300, 500}
 
 

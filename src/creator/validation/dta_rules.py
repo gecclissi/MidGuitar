@@ -17,6 +17,22 @@ _RANK_TRACKS = {
 }
 
 
+# Instrumento do rank -> nome em `tracks` (os Pro usam o áudio do instrumento comum)
+_AUDIO_TRACK = {
+    "drum": "drum", "guitar": "guitar", "bass": "bass", "keys": "keys", "vocals": "vocals",
+    "real_guitar": "guitar", "real_bass": "bass", "real_keys": "keys",
+}
+
+
+def _tracks_with_channels(field: list) -> Set[str]:
+    """Instrumentos de `(tracks ((drum (0 1)) ...))` ou `(tracks (drum (0 1)) ...)` com canal."""
+    items = field[1:]
+    if len(items) == 1 and isinstance(items[0], list) and not (
+            items[0] and isinstance(items[0][0], str)):
+        items = items[0]
+    return {i[0] for i in items if isinstance(i, list) and i and _flat_ints(i[1:])}
+
+
 def _field(entry: list, key: str) -> Optional[list]:
     """Primeira sublista de `entry` cujo primeiro item é `key`."""
     for item in entry:
@@ -168,6 +184,16 @@ def _validate_entry(fname, entry, midi_tracks_by_song, mogg_channels_by_song) ->
         if n_pans != n_mogg:
             add("error", "DTA_MOGG_CHANNELS",
                 "pans tem %d canais, mas o .mogg tem %d" % (n_pans, n_mogg), "song")
+
+    rank_f = _field(entry, "rank")
+    if tracks is not None and rank_f is not None:
+        playable = {audio for inst, audio in _AUDIO_TRACK.items()
+                    if (_num(_field(rank_f, inst)) or 0) > 0}
+        no_audio = sorted(playable - _tracks_with_channels(tracks))
+        if no_audio:
+            add("error", "DTA_NO_AUDIO_CHANNEL",
+                "sem canal de áudio em tracks: %s. O Rock Band 3 trava ao abrir a música "
+                "nesses instrumentos" % ", ".join(no_audio), "song")
 
     midi_tracks = (midi_tracks_by_song or {}).get(short)
     if midi_tracks is not None:

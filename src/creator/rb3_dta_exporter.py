@@ -226,7 +226,7 @@ def generate_songs_dta_content(song: ChartSong, shortname: str, song_id: int = N
     track_number = max(1, _int_or(_ini(song, "album_track"), 1))
 
     tracks_count = ""
-    if layout.multitrack:
+    if layout.tracks_count:
         tracks_count = "\n      (tracks_count (%s))" % " ".join(str(n) for n in layout.tracks_count)
 
     tuning = ""
@@ -342,6 +342,11 @@ def _generate_rb2_dta(song: ChartSong, shortname: str, song_id: Optional[int],
     if has_vocals and _ini(song, "vocal_gender"):
         gender = "\n   (vocal_gender %s)" % _vocal_gender(song)
     band = any([has_drums, has_guitar, has_bass, has_vocals])
+    # Mesmo layout do .mogg gravado por build_rb_mogg(multitrack=False); o RB2 não tem teclado
+    charted = charted_instruments(song)
+    layout = single_mix_layout(charted)
+    rb2_charted = {**charted, "keys": False}
+    layout.tracks.pop("keys", None)
     return f"""({shortname}
    (name "{_q(song.title)}")
    (artist "{_q(song.artist)}")
@@ -349,11 +354,13 @@ def _generate_rb2_dta(song: ChartSong, shortname: str, song_id: Optional[int],
    (context 2000)
    (song
       (name "songs/{shortname}/{shortname}")
-      (tracks ())
+      (tracks
+         {_format_tracks(layout, rb2_charted)}
+      )
       (vocal_parts {1 if has_vocals else 0})
-      (pans (-1.0 1.0))
-      (vols (-1.5 -1.5))
-      (cores (-1 -1))
+      (pans {_floats(layout.pans)})
+      (vols {_floats(layout.vols)})
+      (cores ({" ".join(str(c) for c in layout.cores)}))
       (drum_solo
          (seqs (kick.cue snare.cue tom1.cue tom2.cue crash.cue))
       )
