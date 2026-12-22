@@ -2149,6 +2149,7 @@ class CreatorStudioDialog(ctk.CTkToplevel):
             # senão sobrescreveria (get_tempo_map) um mapa com várias mudanças de tempo.
             if info.get("bpm") and self.song.tempo_map is None:
                 self.song.bpm = float(info["bpm"])
+                self.song.first_beat_ms = float(info.get("first_beat_ms", 0.0))
         except Exception:
             pass
 

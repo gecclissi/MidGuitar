@@ -165,6 +165,8 @@ class ChartSong:
     audio_path: Optional[str] = None
     audio_stems: List[str] = field(default_factory=list)
     audio_offset_ms: int = 0
+    # Primeira batida real do áudio (ms): a grade de tempo constante passa por ela
+    first_beat_ms: float = 0.0
     lyrics_raw: str = ""
     album_art_path: Optional[str] = None
     
@@ -216,7 +218,7 @@ class ChartSong:
         """
         if self.tempo_map is not None and round(self.tempo_map.initial_bpm(), 2) == round(self.bpm, 2):
             return self.tempo_map
-        return TempoMap.constant(self.bpm, *self.time_signature)
+        return TempoMap.with_first_beat(self.bpm, self.first_beat_ms, *self.time_signature)
 
     def get_effective_duration_ms(self) -> int:
         """Retorna a duração total real garantindo que cubra todas as notas e o áudio."""
@@ -280,7 +282,7 @@ class ChartSong:
     # Campos simples salvos no projeto (.mgproj)
     _SCALAR_FIELDS = (
         "title", "artist", "album", "year", "genre", "charter", "bpm",
-        "preview_start_ms", "duration_ms", "audio_path", "audio_offset_ms",
+        "preview_start_ms", "duration_ms", "audio_path", "audio_offset_ms", "first_beat_ms",
         "lyrics_raw", "album_art_path",
         "diff_guitar", "diff_bass", "diff_drums", "diff_keys", "diff_vocals",
         "diff_pro_guitar", "diff_pro_bass", "diff_pro_keys", "diff_band",

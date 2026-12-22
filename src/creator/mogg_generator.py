@@ -367,6 +367,8 @@ def _write_mogg_file(target_mogg_path, ogg_path, ogg_start_offset, mogg_entries,
 
 BPM_FOLD_MIN = 90.0   # o BPM final fica em [90, 180): andamentos "pela metade" são dobrados
 BPM_FOLD_MAX = 180.0
+# Posição do ataque na janela do fluxo espectral quando o fluxo atinge o pico (medida com cliques)
+FLUX_ATTACK_IN_WINDOW = 0.8
 
 
 def _onset_flux(mono: np.ndarray, hop_frames: int, win: int = 2048) -> np.ndarray:
@@ -392,24 +394,87 @@ def _onset_flux(mono: np.ndarray, hop_frames: int, win: int = 2048) -> np.ndarra
     return flux
 
 
-def _estimate_bpm(path: str, sr: int, total_frames: int, hop_frames: int, hop_ms: int) -> Optional[float]:
-    """BPM por autocorrelação do fluxo espectral num trecho de até 60 s do meio da música.
+def _read_onset_flux(path: str, hop_ms: float = 10.0) -> tuple:
+    """Fluxo espectral da música inteira, lido em blocos. Devolve (fluxo, passo real em ms)."""
+    import soundfile as sf
+    win = 2048
+    parts = []
+    with sf.SoundFile(path, "r") as f:
+        hop = max(1, int(round(f.samplerate * hop_ms / 1000.0)))
+        real_hop_ms = hop * 1000.0 / f.samplerate
+        tail = np.zeros(0)
+        block = hop * 1000
+        while True:
+            chunk = f.read(block, dtype="float32", always_2d=True)
+            if len(chunk) == 0:
+                break
+            mono = np.concatenate([tail, chunk.astype(np.float64).mean(axis=1)])
+            frames = (len(mono) - win) // hop
+            if frames < 2:
+                tail = mono
+                continue
+            flux = _onset_flux(mono, hop, win)
+            # o quadro 0 não tem anterior: os blocos se sobrepõem em um quadro
+            parts.append(flux if not parts else flux[1:])
+            tail = mono[(frames - 1) * hop:]
+    return (np.concatenate(parts) if parts else np.zeros(0)), real_hop_ms
+
+
+def _refine_bpm(flux: np.ndarray, hop_ms: float, bpm: float) -> float:
+    """BPM com casas decimais: a frequência, a até 1,5% da estimativa, em que os ataques da
+    música inteira ficam mais alinhados. Um erro de 0,4 BPM já desloca ~800 ms em 4 minutos."""
+    onset = flux - np.mean(flux)
+    t_min = np.arange(len(onset)) * hop_ms / 60000.0
+    best, center = bpm, bpm
+    for half_width, step in ((bpm * 0.015, 0.05), (0.06, 0.005)):
+        candidates = np.arange(center - half_width, center + half_width + step / 2, step)
+        scores = [abs(np.dot(onset, np.exp(-2j * np.pi * c * t_min))) for c in candidates]
+        best = center = float(candidates[int(np.argmax(scores))])
+    return round(best, 2)
+
+
+def _first_beat_from_flux(flux: np.ndarray, hop_ms: float, bpm: float, first_sound_ms: float,
+                          win_ms: float) -> float:
+    """Tempo (ms) da primeira batida: a fase da grade em que caem mais ataques, contada a
+    partir do início do som."""
+    if len(flux) < 2 or float(np.max(flux)) <= 1e-9:
+        return 0.0
+    beat_ms = 60000.0 / bpm
+    smooth = np.convolve(flux, [0.25, 0.5, 1.0, 0.5, 0.25], mode="same")
+    pos = np.arange(len(flux)) * hop_ms
+    beats = np.arange(0.0, pos[-1] - beat_ms, beat_ms)
+    phases = np.arange(0.0, beat_ms, 2.0)
+    scores = [float(np.interp(beats + ph, pos, smooth).sum()) for ph in phases]
+    # O ataque aparece no fluxo quando entra na janela de análise, antes do centro dela
+    phase = float(phases[int(np.argmax(scores))]) + FLUX_ATTACK_IN_WINDOW * win_ms
+    first = phase + round((first_sound_ms - phase) / beat_ms) * beat_ms
+    while first < -10.0:
+        first += beat_ms
+    return round(max(0.0, first), 1)
+
+
+def estimate_first_beat_ms(audio_path: str, bpm: float, first_sound_ms: float = 0.0) -> float:
+    """Primeira batida do áudio para um BPM já escolhido (ex.: digitado pelo usuário)."""
+    import soundfile as sf
+    path = extract_ogg_from_mogg(audio_path) if is_mogg_file(audio_path) else audio_path
+    flux, hop_ms = _read_onset_flux(path)
+    return _first_beat_from_flux(flux, hop_ms, bpm, first_sound_ms,
+                                 2048 * 1000.0 / sf.info(path).samplerate)
+
+
+def _estimate_bpm(flux: np.ndarray, hop_ms: float) -> Optional[float]:
+    """BPM por autocorrelação do fluxo espectral num trecho de até 60 s do meio da
+    música, refinado depois na música inteira.
 
     Cada candidato (60–200 BPM) é pontuado pela média da autocorrelação em 1, 2, 3 e 4 vezes o
     período: a batida real se repete em todos os múltiplos. O resultado é dobrado/dividido para
     ficar entre 90 e 180 BPM, faixa dos charts de Rock Band (uma música a 80 com acento a cada
     2 tempos vira 160, que é como a comunidade charteia)."""
-    import soundfile as sf
-    win = 2048
-    start = total_frames // 4
-    want = 6000 * hop_frames + win
-    if total_frames - start < want:
-        start = max(0, total_frames - want)
-    with sf.SoundFile(path, "r") as f:
-        f.seek(start)
-        chunk = f.read(want, dtype="float32", always_2d=True)
-    mono = chunk.astype(np.float64).mean(axis=1)
-    onset = _onset_flux(mono, hop_frames, win)
+    want = 6000
+    start = len(flux) // 4
+    if len(flux) - start < want:
+        start = max(0, len(flux) - want)
+    onset = flux[start:start + want]
     if len(onset) < 500 or float(np.max(onset)) <= 1e-9:
         return None
     m = onset - np.mean(onset)
@@ -454,7 +519,7 @@ def _estimate_bpm(path: str, sr: int, total_frames: int, hop_frames: int, hop_ms
         bpm *= 2.0
     while bpm >= BPM_FOLD_MAX + 0.5:
         bpm /= 2.0
-    return float(round(bpm))
+    return _refine_bpm(flux, hop_ms, bpm)
 
 
 def analyze_audio_file(audio_path: str) -> dict:
@@ -463,6 +528,7 @@ def analyze_audio_file(audio_path: str) -> dict:
     e retorna:
     - duration_ms: duração exata em milissegundos
     - bpm: BPM estimado pelo fluxo espectral (entre 90 e 180 BPM; ver _estimate_bpm)
+    - first_beat_ms: tempo da primeira batida (0 se não der para detectar)
     - first_sound_ms: início real da música (ignorando silêncio inicial)
     - last_sound_ms: fim real da música (ignorando silêncio final)
     - energy_windows: lista de energias normalizadas (0.0 a 1.0) a cada 500ms
@@ -470,6 +536,7 @@ def analyze_audio_file(audio_path: str) -> dict:
     result = {
         "duration_ms": 180000,
         "bpm": 120.0,
+        "first_beat_ms": 0.0,
         "first_sound_ms": 1000,
         "last_sound_ms": 176000,
         "energy_windows": []
@@ -527,9 +594,12 @@ def analyze_audio_file(audio_path: str) -> dict:
             result["energy_windows"] = [float(np.mean(w)) for w in reshaped]
 
         if len(env) > 500:
-            est = _estimate_bpm(play_path, sr, total_frames, hop_frames, hop_ms)
+            flux, flux_hop_ms = _read_onset_flux(play_path)
+            est = _estimate_bpm(flux, flux_hop_ms)
             if est:
                 result["bpm"] = est
+                result["first_beat_ms"] = _first_beat_from_flux(
+                    flux, flux_hop_ms, est, result["first_sound_ms"], 2048 * 1000.0 / sr)
     except Exception as e:
         print(f"[MoggGenerator] Aviso ao analisar áudio {audio_path}: {e}")
 

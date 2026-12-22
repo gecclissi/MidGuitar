@@ -59,6 +59,35 @@ class TempoMap:
                    [TempoChange(0, round(60_000_000 / bpm))],
                    [TimeSigChange(0, numerator, denominator)])
 
+    @classmethod
+    def with_first_beat(cls, bpm: float, first_beat_ms: float, numerator: int = 4,
+                        denominator: int = 4) -> "TempoMap":
+        """Tempo constante cuja grade passa pela primeira batida real do áudio.
+
+        O jogo exige que a grade comece em 0 ms, então só o trecho antes da primeira batida
+        ganha um andamento próprio, com um número inteiro de batidas. Se a primeira batida
+        vem cedo demais para isso, a batida 0 fica em 0 ms e é esticada até a segunda batida
+        real (só a primeira fica fora da grade)."""
+        us_beat = round(60_000_000 / bpm)
+        beat_ms = us_beat / 1000.0
+        first_beat_ms = max(0.0, float(first_beat_ms))
+        if first_beat_ms < 1.0:
+            return cls.constant(bpm, numerator, denominator)
+        if first_beat_ms < 0.75 * beat_ms:
+            beats, us_lead = 1, round((first_beat_ms + beat_ms) * 1000)
+            pickup = 0
+        else:
+            beats = max(1, round(first_beat_ms / beat_ms))
+            us_lead = round(first_beat_ms * 1000 / beats)
+            # Compasso curto no início para o primeiro tempo cair na primeira batida
+            pickup = beats % numerator if denominator == 4 else 0
+        sigs = [TimeSigChange(0, numerator, denominator)]
+        if pickup:
+            sigs = [TimeSigChange(0, pickup, 4),
+                    TimeSigChange(pickup * TICKS_PER_BEAT, numerator, denominator)]
+        return cls(TICKS_PER_BEAT,
+                   [TempoChange(0, us_lead), TempoChange(beats * TICKS_PER_BEAT, us_beat)], sigs)
+
     def tick_to_ms(self, tick: int) -> float:
         i = max(bisect_right(self._ticks, tick) - 1, 0)
         t = self.tempos[i]

@@ -64,7 +64,7 @@ def auto_generate_chart(
 
     if song.audio_path:
         try:
-            from src.creator.mogg_generator import analyze_audio_file
+            from src.creator.mogg_generator import analyze_audio_file, estimate_first_beat_ms
             info = analyze_audio_file(song.audio_path)
             if info.get("duration_ms", 0) > 5000:
                 total_duration_ms = int(info["duration_ms"])
@@ -73,8 +73,15 @@ def auto_generate_chart(
                 last_sound_ms = min(total_duration_ms - 500, int(info.get("last_sound_ms", total_duration_ms - 2000)))
                 energy_windows = info.get("energy_windows", [])
                 # Se o BPM ainda estava no padrão (120.0), usa o BPM real detectado do áudio!
-                if abs(song.bpm - 120.0) < 0.1 and info.get("bpm"):
-                    song.bpm = float(info["bpm"])
+                # Mapa de tempo importado tem prioridade: a grade dele já segue a música.
+                if song.tempo_map is None or song.get_tempo_map() is not song.tempo_map:
+                    if abs(song.bpm - 120.0) < 0.1 and info.get("bpm"):
+                        song.bpm = float(info["bpm"])
+                    if abs(song.bpm - info["bpm"]) < 0.005:
+                        song.first_beat_ms = float(info["first_beat_ms"])
+                    else:  # BPM escolhido pelo usuário: procura a batida para esse BPM
+                        song.first_beat_ms = estimate_first_beat_ms(
+                            song.audio_path, max(30.0, song.bpm), info["first_sound_ms"])
         except Exception:
             detected_dur = get_audio_duration_ms(song.audio_path)
             if detected_dur > 10000:
@@ -101,11 +108,16 @@ def auto_generate_chart(
     v_total_ms = total_duration_ms
     if not tm.is_constant():
         v_ticks_per_ms = tm.ticks_per_beat / 500.0
+        # Sem mapa importado, o compasso 1 começa na primeira batida do áudio (o que vem antes
+        # é só a entrada criada por TempoMap.with_first_beat)
+        origin = 0
+        if tm is not song.tempo_map and tm.tick_to_ms(tm.tempos[1].tick) <= song.first_beat_ms + 1:
+            origin = tm.tempos[1].tick
 
         def warp(v_ms: float) -> int:
-            return int(round(tm.tick_to_ms(v_ms * v_ticks_per_ms)))
+            return int(round(tm.tick_to_ms(origin + v_ms * v_ticks_per_ms)))
 
-        v_total_ms = tm.ms_to_tick_exact(total_duration_ms) / v_ticks_per_ms
+        v_total_ms = max(0.0, tm.ms_to_tick_exact(total_duration_ms) - origin) / v_ticks_per_ms
         bpm = 120.0
     beat_ms = (60.0 / bpm) * 1000.0          # Tempo de 1 semínima (1 batida)
     measure_ms = beat_ms * 4.0               # Tempo de 1 compasso (4/4)
@@ -115,7 +127,8 @@ def auto_generate_chart(
     def _is_silent_at(t_ms: int) -> bool:
         if warp is not None:
             t_ms = warp(t_ms)
-        if t_ms < first_sound_ms or t_ms > last_sound_ms:
+        # Folga: a batida detectada pode ficar alguns ms antes do início medido do som
+        if t_ms < first_sound_ms - 50 or t_ms > last_sound_ms:
             return True
         if energy_windows:
             idx = min(len(energy_windows) - 1, max(0, int(t_ms // 500)))
